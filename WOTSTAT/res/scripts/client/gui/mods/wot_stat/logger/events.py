@@ -346,6 +346,7 @@ class OnRaccoonRaidReward(HangarEvent):
     self.startTime = startTime
     self.durationSeconds = durationSeconds
     self.primaryDurationSeconds = primaryDurationSeconds
+    self.isRecipe = 'unknown'
     self.slots = slots
     self.parsed = parsed
     self.raw = raw

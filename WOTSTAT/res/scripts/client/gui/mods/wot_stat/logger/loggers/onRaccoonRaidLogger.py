@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 from weakref import WeakKeyDictionary
 
+import BigWorld
 from constants import CURRENCY_TOKEN_PREFIX, LOOTBOX_TOKEN_PREFIX, RESOURCE_TOKEN_PREFIX
 from gui.goodies.goodie_items import PersonalVehicleDiscount
 from gui.server_events.awards_formatters import BATTLE_BONUS_X5_TOKEN, CREW_BONUS_X3_TOKEN
@@ -10,6 +11,7 @@ from gui.shared.money import Money
 from helpers import dependency
 from items import ITEM_TYPES, parseIntCompactDescr, tankmen, vehicles
 from messenger.formatters.service_channel_helpers import getCustomizationItem
+from PlayerEvents import g_playerEvents
 from skeletons.gui.game_control import ICollectionsSystemController
 from skeletons.gui.goodies import IGoodiesCache
 from skeletons.gui.shared import IItemsCache
@@ -19,6 +21,7 @@ from ..events import OnRaccoonRaidReward
 from ..utils import prepare_for_json, setup_hangar_event
 from ..wotHookEvents import wotHookEvents
 from ...common.crossGameUtils import PUBLISHER, gamePublisher, getLootboxKeyNameByTokenID
+from ...common.exceptionSending import with_exception_sending
 from ...utils import print_debug
 
 
@@ -29,6 +32,7 @@ if gamePublisher() == PUBLISHER.LESTA:
     from gui_lootboxes.gui.bonuses.bonuses_helpers import TOKEN_COMPENSATION_PREFIX, parseCompenstaionToken
     from new_year.gui.shared.variadic_discount import VariadicDiscount
     from new_year.helpers.server_settings import getNewYearRaidConfig
+    from new_year.ny_constants import SyncDataKeys
     from new_year.skeletons.new_year import INewYearTamagotchiController
     from new_year_common.items import new_year
     from new_year_common.items.components.ny_constants import (PET_TYPE_BY_NAME, TOKEN_LOOTBOX_FRAGMENT, TOKEN_MANDARIN, TOKEN_VARIADIC_DISCOUNT_PREFIX)
@@ -39,6 +43,8 @@ if gamePublisher() == PUBLISHER.LESTA:
 SLOT_CURRENCIES = ('gold', 'credits', 'crystal', 'freeXP', 'equipCoin')
 AMOUNT_REWARDS = SLOT_CURRENCIES + ('xp', 'tankmenXP', 'eventCoin', 'bpcoin', 'premium', 'premium_plus', 'premium_vip', 'slots', 'berths')
 RENT_TYPES = (RentDurationKeys.TIME, RentDurationKeys.WINS, RentDurationKeys.BATTLES, RentDurationKeys.DAYS)
+RAID_HISTORY_TIMEOUT = 25
+RAID_HISTORY_TIME_TOLERANCE = 5 * 60
 
 
 def getCount(value, default=0):
@@ -67,12 +73,17 @@ class OnRaccoonRaidLogger:
 
   def __init__(self):
     self.pending = WeakKeyDictionary()
+    self.awaitingHistory = {}
     wotHookEvents.RaccoonRaidRewardRequest += self.on_reward_request
     wotHookEvents.RaccoonRaidRewardResponse += self.on_reward_response
     wotHookEvents.Account_onBecomeNonPlayer += self.on_account_left
+    g_playerEvents.onClientUpdated += self.on_client_updated
 
   def on_account_left(self, *args, **kwargs):
     self.pending.clear()
+    for event, (callbackID, _) in self.awaitingHistory.items():
+      BigWorld.cancelCallback(callbackID)
+      self._emit_unclassified_reward(event)
 
   def on_reward_request(self, processor):
     raid = dependency.instance(INewYearTamagotchiController).getRaidData()
@@ -108,7 +119,53 @@ class OnRaccoonRaidLogger:
 
     event = OnRaccoonRaidReward(startTime, duration, primaryDuration, slots, parsed, raw)
     setup_hangar_event(event)
-    eventLogger.emit_event(event)
+    componentIDs = tuple(sorted(slot['componentID'] for slot in rawSlots))
+    callbackID = BigWorld.callback(RAID_HISTORY_TIMEOUT, lambda: self._emit_unclassified_reward(event))
+    self.awaitingHistory[event] = (callbackID, componentIDs)
+    self._match_raid_history()
+
+  @with_exception_sending
+  def on_client_updated(self, diff, _):
+    if not self.awaitingHistory: return
+
+    raidDiff = diff.get('cache', {}).get(SyncDataKeys.NY_TAMAGOTCHI_RAID, {})
+    if SyncDataKeys.RAID_STATISTICS in raidDiff or SyncDataKeys.RAID_DISCLOSED_RECEIPTS in raidDiff:
+      # Let the game apply the history and any newly disclosed recipes to its cache first.
+      BigWorld.callback(0, self._match_raid_history)
+
+  @with_exception_sending
+  def _match_raid_history(self):
+    if not self.awaitingHistory: return
+
+    controller = dependency.instance(INewYearTamagotchiController)
+    raidMeta = controller.getRaidMetaData()
+    statistics = raidMeta.get('raidStatistics', {})
+    disclosedReceipts = raidMeta.get('disclosedReceipts', {})
+
+    for event, (callbackID, componentIDs) in self.awaitingHistory.items():
+      matches = [
+        raid for raid in statistics.itervalues()
+        if raid.get('startTime') is not None
+        and abs(raid['startTime'] - event.startTime) <= RAID_HISTORY_TIME_TOLERANCE
+        and self._get_history_components(raid, disclosedReceipts) == componentIDs
+      ]
+      if len(matches) != 1: continue
+
+      del self.awaitingHistory[event]
+      BigWorld.cancelCallback(callbackID)
+      event.isRecipe = matches[0].get('receiptID') is not None
+      eventLogger.emit_event(event)
+
+  def _get_history_components(self, raid, disclosedReceipts):
+    receiptID = raid.get('receiptID')
+    receipt = disclosedReceipts.get('public', {}).get(receiptID) or disclosedReceipts.get('secret', {}).get(receiptID)
+    slots = receipt.get('slots') if receipt else None
+    return tuple(sorted(slots or raid.get('components') or ()))
+
+  @with_exception_sending
+  def _emit_unclassified_reward(self, event):
+    if self.awaitingHistory.pop(event, None) is not None:
+      eventLogger.emit_event(event)
 
   def parseSlot(self, bonus):
     if not bonus or len(bonus) != 1: return None
