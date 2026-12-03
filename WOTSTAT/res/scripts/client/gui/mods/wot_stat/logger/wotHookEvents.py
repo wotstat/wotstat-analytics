@@ -55,6 +55,7 @@ class WotHookEvents:
     self.PlayerAvatar_enableServerAim = SendExceptionEvent()
     self.LootBoxOpenProcessorOpenRequest = SendExceptionEvent()
     self.LootBoxOpenProcessorOpenResponse = SendExceptionEvent()
+    self.LootBoxSystemOpenProcessorRequest = SendExceptionEvent()
     self.LootBoxSystemOpenProcessorResponse = SendExceptionEvent()
     self.WTLootBoxRollResponse = SendExceptionEvent()
     self.WTLootBoxRerollResponse = SendExceptionEvent()
@@ -198,6 +199,10 @@ def enableServerAim(self, *a, **k):
 
 try:
   from gui.shared.gui_items.processors.loot_boxes import LootBoxSystemOpenProcessor
+  @g_overrideLib.registerEvent(LootBoxSystemOpenProcessor, '_request', prepend=True)
+  def LootBoxSystemOpenProcessorRequest(self, *a, **k):
+    wotHookEvents.LootBoxSystemOpenProcessorRequest(self, *a, **k)
+
   @g_overrideLib.registerEvent(LootBoxSystemOpenProcessor, '_successHandler')
   def LootBoxSystemOpenProcessorResponse(self, *a, **k):
     wotHookEvents.LootBoxSystemOpenProcessorResponse(self, *a, **k)
@@ -206,7 +211,7 @@ except Exception as e:
   print_warn('LootBoxSystemOpenProcessor hook skipped: %s' % e)
 
 
-@g_overrideLib.registerEvent(LootBoxOpenProcessor, '_request')
+@g_overrideLib.registerEvent(LootBoxOpenProcessor, '_request', prepend=True)
 def LootBoxOpenProcessorOpenRequest(self, *a, **k):
   wotHookEvents.LootBoxOpenProcessorOpenRequest(self, *a, **k)
 

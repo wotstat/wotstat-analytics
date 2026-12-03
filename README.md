@@ -65,3 +65,14 @@ git clone https://github.com/SoprachevAK/BigWorldPlaceholder.git
 ## Сборка мода
 1. С помощью [PjOrion](https://koreanrandom.com/forum/topic/15280-) скомпилировать (Run -> Compile py folder)
 2. Запустить Zip-Packer.cmd для получения .wotmod файла
+
+## Проверки статистики коробок
+
+Регрессионные тесты логгера выполняются без игры и сети на Python 2.7:
+
+```bash
+python2 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Контракт новых полей, границы проверок и порядок совместного развёртывания:
+[docs/lootbox-context.md](docs/lootbox-context.md).
