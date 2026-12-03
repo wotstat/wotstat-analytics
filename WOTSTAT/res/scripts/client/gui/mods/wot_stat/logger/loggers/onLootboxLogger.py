@@ -39,16 +39,6 @@ NY_MANDARIN_COMPENSATION_PATTERN = re.compile(r'^lb_comp:(ny[0-9]+_mandarin):([0
 ALL_CURRENCIES = [ Currency.CREDITS, Currency.GOLD, Currency.FREE_XP, Currency.CRYSTAL, Currency.EVENT_COIN, Currency.BPCOIN, Currency.EQUIP_COIN ]
 LOOTBOX_KEY_PREFIX = lootboxKeyPrefix()
 
-# This RU 2027 container returns reward quantities, not token balance deltas.
-# Keep the legacy restoration for other containers, keys and WT processors.
-REWARD_TOKEN_CONTAINERS = frozenset(('ny_2027_big',))
-
-
-def token_count_mode(box, keyId):
-  if not keyId and gamePublisher() == PUBLISHER.LESTA and box.getType() in REWARD_TOKEN_CONTAINERS:
-    return 'reward'
-  return 'net'
-
 def getVehicleInfos(vehicles):
   addVehNames = []
   removeVehNames = []
@@ -271,12 +261,11 @@ class OnLootboxLogger:
     box = obj._LootBoxOpenProcessor__lootBox
     count = obj._LootBoxOpenProcessor__count
     keyId = getattr(obj, '_LootBoxOpenProcessor__keyID', 0)
-    self.got_rewards(ctx.get('bonus', []), lootboxId=box.getID(), openCount=count, keyId=keyId,
-                     tokenCountMode=token_count_mode(box, keyId))
+    self.got_rewards(ctx.get('bonus', []), lootboxId=box.getID(), openCount=count, keyId=keyId)
     
   @with_exception_sending
   def got_rewards(self, bonuses, lootboxId, openCount, keyId=0,
-                  claim=True, rerollCount=0, recordBoxCount=1, tokenCountMode='net'):
+                  claim=True, rerollCount=0, recordBoxCount=1):
     print_log("GOT REWARD, claim: %s" % str(claim))
     print(bonuses)
 
@@ -300,7 +289,7 @@ class OnLootboxLogger:
       self.parseBerths(parsed, bonus)
       self.parseItems(parsed, bonus)
       self.parseGoodies(parsed, bonus)
-      self.parseTokens(parsed, bonus, lootboxId, keyId, recordBoxCount, tokenCountMode)
+      self.parseTokens(parsed, bonus, lootboxId, keyId, recordBoxCount)
       self.parseEntitlements(parsed, bonus)
       self.parseCustomizations(parsed, bonus)
       self.parseTankmen(parsed, bonus)
@@ -401,7 +390,7 @@ class OnLootboxLogger:
       parsed['equip'] = equip
 
   @with_exception_sending
-  def parseTokens(self, parsed, bonus, lootboxId, keyId, recordBoxCount, tokenCountMode='net'):
+  def parseTokens(self, parsed, bonus, lootboxId, keyId, recordBoxCount):
     parsed['lootboxesTokens'] = []
     parsed['bonusTokens'] = []
     parsed['extraTokens'] = []
@@ -411,9 +400,7 @@ class OnLootboxLogger:
       count = tokenData.get('count', 0)
 
       if tokenID.startswith(LOOTBOX_TOKEN_PREFIX):
-        # Legacy responses include the consumed box in the inventory delta.
-        # Reward-only responses have already removed that debit.
-        if tokenCountMode == 'net' and str(lootboxId) == tokenID.split(':')[1]:
+        if str(lootboxId) == tokenID.split(':')[1] and gamePublisher() != PUBLISHER.LESTA:
           count += recordBoxCount
 
         if count > 0:
