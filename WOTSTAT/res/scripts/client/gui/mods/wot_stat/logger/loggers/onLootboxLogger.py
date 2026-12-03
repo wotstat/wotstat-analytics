@@ -29,7 +29,6 @@ from ..events import OnLootboxOpen
 from ..eventLogger import eventLogger
 from ..utils import prepare_for_json, setup_hangar_event
 from ...common.crossGameUtils import lootboxKeyPrefix, getLootboxKeyNameByID, getLootboxKeyNameByTokenID, gamePublisher, PUBLISHER
-from .lootboxContext import capture_context, context_for_rewards
 
 
 NY_TOYS_TOKEN_PATTERN = re.compile(r'^ny([0-9]+)Toys$')
@@ -138,11 +137,8 @@ class OnLootboxLogger:
   def __init__(self):
     self.wtPending = {}
     self.wtClaimRequests = WeakKeyDictionary()
-    self.openRequests = WeakKeyDictionary()
 
-    wotHookEvents.LootBoxOpenProcessorOpenRequest += self.on_request
     wotHookEvents.LootBoxOpenProcessorOpenResponse += self.on_response
-    wotHookEvents.LootBoxSystemOpenProcessorRequest += self.on_system_request
     wotHookEvents.LootBoxSystemOpenProcessorResponse += self.on_system_response
 
     wotHookEvents.WTLootBoxRollResponse += self.on_wt_roll_response
@@ -156,24 +152,14 @@ class OnLootboxLogger:
   def on_wt_account_left(self, obj, *a, **k):
     self.wtPending.clear()
     self.wtClaimRequests.clear()
-    self.openRequests.clear()
-
-  def on_request(self, obj, *a, **k):
-    self.openRequests[obj] = capture_context(obj._LootBoxOpenProcessor__lootBox,
-      self.itemsCache.items.tokens, obj._LootBoxOpenProcessor__count)
-
-  def on_system_request(self, obj, *a, **k):
-    self.openRequests[obj] = capture_context(obj._getLootBox(), self.itemsCache.items.tokens, obj._getCount())
 
   def on_system_response(self, obj, code, ctx=None):
     print_debug("Lootbox.on_system_response")
-    context = self.openRequests.pop(obj, None)
     if ctx is None:
       return
 
     box = obj._getLootBox()
-    self.got_rewards(ctx.get('bonus', []), lootboxId=box.getID(), openCount=obj._getCount(), keyId=0,
-                     openingContext=context)
+    self.got_rewards(ctx.get('bonus', []), lootboxId=box.getID(), openCount=obj._getCount(), keyId=0)
 
   def _wt_auto_claimed(self, box, bonus):
     from white_tiger.gui.game_control.loot_boxes_controller import _preprocessAwards
@@ -276,7 +262,6 @@ class OnLootboxLogger:
 
   def on_response(self, obj, code, ctx=None):
     print_debug("Lootbox.on_response")
-    context = self.openRequests.pop(obj, None)
     
     if ctx is None:
       print_warn('OnLootboxLogger.on_response: ctx is None')
@@ -287,11 +272,11 @@ class OnLootboxLogger:
     count = obj._LootBoxOpenProcessor__count
     keyId = getattr(obj, '_LootBoxOpenProcessor__keyID', 0)
     self.got_rewards(ctx.get('bonus', []), lootboxId=box.getID(), openCount=count, keyId=keyId,
-                     tokenCountMode=token_count_mode(box, keyId), openingContext=context)
+                     tokenCountMode=token_count_mode(box, keyId))
     
   @with_exception_sending
   def got_rewards(self, bonuses, lootboxId, openCount, keyId=0,
-                  claim=True, rerollCount=0, recordBoxCount=1, tokenCountMode='net', openingContext=None):
+                  claim=True, rerollCount=0, recordBoxCount=1, tokenCountMode='net'):
     print_log("GOT REWARD, claim: %s" % str(claim))
     print(bonuses)
 
@@ -304,7 +289,6 @@ class OnLootboxLogger:
 
     unique_bytes = str(time.time()).encode('utf-8') + os.urandom(16)
     groupId = hashlib.md5(unique_bytes).hexdigest()
-    context = context_for_rewards(openingContext, openCount, len(bonuses), recordBoxCount)
 
     for bonus in bonuses:
       parsed = {}
@@ -327,8 +311,6 @@ class OnLootboxLogger:
       self.parseNewYearToys(parsed, bonus)
       
       event = OnLootboxOpen(lootboxTag, openByTag, not self.isEmptyBonus(bonus), openCount, groupId, rerollCount, recordBoxCount)
-      event.tokenCountMode = tokenCountMode
-      event.__dict__.update(context)
       event.setup(json.dumps(prepare_for_json(bonus), ensure_ascii=False), parsed, claim)
       setup_hangar_event(event)
 
@@ -429,7 +411,7 @@ class OnLootboxLogger:
       count = tokenData.get('count', 0)
 
       if tokenID.startswith(LOOTBOX_TOKEN_PREFIX):
-        # Legacy responses include the consumed box/key in the inventory delta.
+        # Legacy responses include the consumed box in the inventory delta.
         # Reward-only responses have already removed that debit.
         if tokenCountMode == 'net' and str(lootboxId) == tokenID.split(':')[1]:
           count += recordBoxCount
@@ -438,7 +420,7 @@ class OnLootboxLogger:
           parsed['lootboxesTokens'].append((self.itemsCache.items.tokens.getLootBoxByTokenID(tokenID).getType(), count))
           
       elif tokenID.startswith(LOOTBOX_KEY_PREFIX):
-        if tokenCountMode == 'net' and str(keyId) == tokenID.split(':')[1]:
+        if str(keyId) == tokenID.split(':')[1]:
           count += recordBoxCount
           
         if count > 0:

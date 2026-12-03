@@ -79,7 +79,7 @@ def load_logger():
     module('helpers', dependency=Object(descriptor=lambda _: None))
     module('skeletons.gui.shared', IItemsCache=object)
     module('skeletons.gui.goodies', IGoodiesCache=object)
-    module('items', vehicles=Object(getVehicleType=lambda value: Object(name='test:stage_vehicle' if value == 456 else 'test:vehicle')),
+    module('items', vehicles=Object(getVehicleType=lambda value: Object(name='test:vehicle')),
            ITEM_TYPES=Object(crewBook=1), tankmen=Object())
     module('wot_stat', __path__=[SOURCE])
     module('wot_stat.logger', __path__=[os.path.join(SOURCE, 'logger')])
@@ -103,204 +103,6 @@ def load_logger():
 
 
 logger_module = load_logger()
-context_module = sys.modules['wot_stat.logger.loggers.lootboxContext']
-
-
-class Bonus(object):
-    def __init__(self, name, value):
-        self.name, self.value = name, value
-
-    def getName(self):
-        return self.name
-
-    def getValue(self):
-        return self.value
-
-    def getVehicles(self):
-        return [(Object(name=tag), {}) for tag in self.value]
-
-
-class ContextBox(Box):
-    def __init__(self):
-        super(ContextBox, self).__init__()
-        self.stage = 1
-        self.frequency = 50
-        self.limitName = 'main_reward'
-        self.rotation = [{0: {'limitIDsMap': {'main_reward': [
-            Bonus('vehicles', {456: {}}),
-            Bonus('lootBoxToken', {'lootBox:400091': {'count': 3}})]}}}, {}, {}]
-
-    def hasLootLists(self):
-        return True
-
-    def getCurrentRotationStage(self):
-        return self.stage
-
-    def getLootLists(self):
-        return self.rotation
-
-    def getBonusSlots(self):
-        return {1: {'bonuses': [Bonus('vehicles', ['test:independent_vehicle'])], 'limitIDsMap': {}}}
-
-    def getGuaranteedFrequency(self):
-        return self.frequency
-
-    def getGuaranteedFrequencyName(self):
-        return self.limitName
-
-    def getHistoryName(self):
-        return 'test_history'
-
-
-class ContextTokens(Tokens):
-    def __init__(self):
-        self.history = {'test_history': (0, {'main_reward': (0, 7, 0)}, 0, 0)}
-
-    def getLootBoxesInfo(self):
-        return {'history': self.history}
-
-
-class OpeningContextTest(unittest.TestCase):
-    def setUp(self):
-        self.box = ContextBox()
-        self.tokens = ContextTokens()
-        self.logger = logger_module.OnLootboxLogger()
-        self.logger.itemsCache = Object(items=Object(tokens=self.tokens))
-        self.logger.goodiesCache = Object()
-        self.processor = Object(_LootBoxOpenProcessor__lootBox=self.box,
-                                _LootBoxOpenProcessor__count=1, _LootBoxOpenProcessor__keyID=0)
-        self.events = []
-        self.original_emit = logger_module.eventLogger.emit_event
-        logger_module.eventLogger.emit_event = self.events.append
-
-    def tearDown(self):
-        logger_module.eventLogger.emit_event = self.original_emit
-
-    def test_stage_and_counter_are_from_before_the_opening(self):
-        self.logger.on_request(self.processor)
-        self.box.stage = 2
-        self.tokens.history['test_history'] = (1, {'main_reward': (0, 0, 0)}, 0, 1)
-        self.logger.on_response(self.processor, 0, {'bonus': [{'gold': 100}]})
-        event = self.events[0]
-        self.assertEqual(1, event.lootboxStage)
-        self.assertEqual(7, event.guaranteeAttemptsBefore)
-        self.assertEqual('not_reached', event.guaranteeState)
-        self.assertEqual(['test:stage_vehicle'], event.guaranteeVehicleTags)
-        self.assertEqual(['ny_2027_big'], event.guaranteeLootboxTags)
-        self.assertEqual(0, len(self.logger.openRequests))
-
-    def test_threshold_is_not_labelled_as_a_forced_drop(self):
-        self.tokens.history['test_history'] = (0, {'main_reward': (0, 49, 0)}, 0, 0)
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        self.assertEqual('threshold', context['guaranteeState'])
-        self.assertEqual(49, context['guaranteeAttemptsBefore'])
-
-    def test_missing_active_limit_is_unknown_not_zero(self):
-        self.tokens.history['test_history'] = (0, {'other_stage': (0, 7, 0)}, 0, 0)
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        self.assertEqual(1, context['lootboxStage'])
-        self.assertEqual('unknown', context['guaranteeState'])
-        self.assertIsNone(context['guaranteeAttemptsBefore'])
-
-    def test_missing_history_is_unknown(self):
-        self.tokens.history.clear()
-        self.assertEqual('unknown', context_module.capture_context(self.box, self.tokens, 1)['guaranteeState'])
-
-    def test_real_zero_counter_is_known(self):
-        self.tokens.history['test_history'] = (0, {'main_reward': (0, 0, 0)}, 0, 0)
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        self.assertEqual('not_reached', context['guaranteeState'])
-        self.assertEqual(0, context['guaranteeAttemptsBefore'])
-
-    def test_mixed_batch_does_not_inherit_initial_or_final_stage(self):
-        self.processor._LootBoxOpenProcessor__count = 2
-        self.logger.on_request(self.processor)
-        self.box.stage = 2
-        self.logger.on_response(self.processor, 0, {'bonus': [{'gold': 100}, {'gold': 200}]})
-        self.assertEqual(2, len(self.events))
-        for event in self.events:
-            self.assertEqual('batch', event.contextStatus)
-            self.assertIsNone(event.lootboxStage)
-            self.assertEqual('unknown', event.guaranteeState)
-            self.assertEqual([], event.guaranteeVehicleTags)
-            self.assertEqual([], event.guaranteeLootboxTags)
-
-    def test_aggregate_bonus_cannot_look_like_a_single_opening(self):
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        result = context_module.context_for_rewards(context, 2, 1, 2)
-        self.assertEqual('batch', result['contextStatus'])
-        self.assertIsNone(result['lootboxStage'])
-
-    def test_response_without_request_does_not_read_final_cache(self):
-        self.logger.on_response(self.processor, 0, {'bonus': [{'gold': 100}]})
-        self.assertEqual('unknown', self.events[0].contextStatus)
-        self.assertIsNone(self.events[0].lootboxStage)
-        self.assertEqual('unknown', self.events[0].guaranteeState)
-
-    def test_retry_replaces_snapshot_and_account_leave_clears_it(self):
-        self.logger.on_request(self.processor)
-        self.box.stage = 2
-        self.box.rotation[1] = self.box.rotation[0]
-        self.logger.on_request(self.processor)
-        self.assertEqual(2, self.logger.openRequests[self.processor]['lootboxStage'])
-        self.logger.on_wt_account_left(None)
-        self.assertEqual(0, len(self.logger.openRequests))
-
-    def test_empty_response_releases_request(self):
-        self.logger.on_request(self.processor)
-        self.logger.on_response(self.processor, 0, None)
-        self.assertEqual(0, len(self.logger.openRequests))
-        self.assertEqual([], self.events)
-
-    def test_no_guarantee_is_explicitly_not_applicable(self):
-        self.box.frequency, self.box.limitName = 0, None
-        self.assertEqual('not_applicable', context_module.capture_context(self.box, self.tokens, 1)['guaranteeState'])
-
-    def test_client_without_context_api_stays_unknown(self):
-        context = context_module.capture_context(Box(), self.tokens, 1)
-        self.assertIsNone(context['lootboxStage'])
-        self.assertEqual('unknown', context['guaranteeState'])
-
-    def test_incomplete_guarantee_pool_cannot_classify_independent_rewards(self):
-        self.box.rotation[0][0]['limitIDsMap']['main_reward'] = [Bonus('unknown_bonus', {})]
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        self.assertEqual('unknown', context['contextStatus'])
-        self.assertIsNone(context['lootboxStage'])
-        self.assertEqual([], context['guaranteeVehicleTags'])
-        self.assertEqual([], context['guaranteeLootboxTags'])
-
-    def test_missing_guarantee_api_cannot_classify_independent_rewards(self):
-        self.box.getGuaranteedFrequency = None
-        context = context_module.capture_context(self.box, self.tokens, 1)
-        self.assertEqual('unknown', context['contextStatus'])
-        self.assertIsNone(context['lootboxStage'])
-
-    def test_invalid_stage_cannot_fall_back_to_common_slots(self):
-        for stage in (0, 4, True, None):
-            self.box.stage = stage
-            context = context_module.capture_context(self.box, self.tokens, 1)
-            self.assertEqual('unknown', context['contextStatus'])
-            self.assertIsNone(context['lootboxStage'])
-
-    def test_new_year_selector_is_scoped_to_known_unkeyed_ru_containers(self):
-        self.assertEqual('reward', logger_module.token_count_mode(self.box, 0))
-        self.assertEqual('net', logger_module.token_count_mode(self.box, 1))
-        self.assertEqual('net', logger_module.token_count_mode(Box(tag='wt_hunter'), 0))
-        self.assertEqual('net', logger_module.token_count_mode(Box(tag='ny_2027_surprise'), 0))
-        self.assertEqual('net', logger_module.token_count_mode(Box(tag='ny_2027_tanks'), 0))
-        self.assertEqual('net', logger_module.token_count_mode(Box(tag='ny_2027_small'), 0))
-        original = logger_module.gamePublisher
-        try:
-            logger_module.gamePublisher = lambda: 'WARGAMING'
-            self.assertEqual('net', logger_module.token_count_mode(self.box, 0))
-        finally:
-            logger_module.gamePublisher = original
-
-    def test_new_year_response_uses_reward_quantity(self):
-        self.logger.on_request(self.processor)
-        self.logger.on_response(self.processor, 0, {'bonus': [{'tokens': {'lootBox:400091': {'count': 8}}}]})
-        self.assertEqual([('ny_2027_big', 8)], self.events[0].parsed['lootboxesTokens'])
-        self.assertEqual('reward', self.events[0].tokenCountMode)
 
 
 class TokenCountsTest(unittest.TestCase):
@@ -313,6 +115,44 @@ class TokenCountsTest(unittest.TestCase):
         parsed = {}
         self.logger.parseTokens(parsed, {'tokens': tokens}, 400091, key, record_count, mode)
         return parsed
+
+    def test_new_year_selector_is_scoped_to_known_unkeyed_ru_container(self):
+        self.assertEqual('reward', logger_module.token_count_mode(Box(), 0))
+        self.assertEqual('net', logger_module.token_count_mode(Box(), 1))
+        for tag in ('wt_hunter', 'ny_2027_surprise', 'ny_2027_tanks', 'ny_2027_small'):
+            self.assertEqual('net', logger_module.token_count_mode(Box(tag=tag), 0))
+        original = logger_module.gamePublisher
+        try:
+            logger_module.gamePublisher = lambda: 'WARGAMING'
+            self.assertEqual('net', logger_module.token_count_mode(Box(), 0))
+        finally:
+            logger_module.gamePublisher = original
+
+    def test_new_year_response_uses_reward_quantity(self):
+        events = []
+        original = logger_module.eventLogger.emit_event
+        logger_module.eventLogger.emit_event = events.append
+        processor = Object(_LootBoxOpenProcessor__lootBox=Box(),
+                           _LootBoxOpenProcessor__count=1, _LootBoxOpenProcessor__keyID=0)
+        try:
+            self.logger.on_response(processor, 0, {'bonus': [{'tokens': {'lootBox:400091': {'count': 8}}}]})
+        finally:
+            logger_module.eventLogger.emit_event = original
+        self.assertEqual(1, len(events))
+        self.assertEqual([('ny_2027_big', 8)], events[0].parsed['lootboxesTokens'])
+
+    def test_keyed_response_keeps_legacy_box_and_key_compensation(self):
+        events = []
+        original = logger_module.eventLogger.emit_event
+        logger_module.eventLogger.emit_event = events.append
+        processor = Object(_LootBoxOpenProcessor__lootBox=Box(),
+                           _LootBoxOpenProcessor__count=1, _LootBoxOpenProcessor__keyID=7)
+        try:
+            self.logger.on_response(processor, 0, {'bonus': [{'tokens': {
+                'lootBox:400091': {'count': 2}, 'lb_key:7': {'count': 0}}}]})
+        finally:
+            logger_module.eventLogger.emit_event = original
+        self.assertEqual([('key_7', 1), ('ny_2027_big', 3)], sorted(events[0].parsed['lootboxesTokens']))
 
     def test_user_reward_example_does_not_add_consumed_box(self):
         # User-provided bonus, not a claim that this test opened a real box.
@@ -342,10 +182,10 @@ class TokenCountsTest(unittest.TestCase):
     def test_reward_batch_does_not_use_record_count(self):
         self.assertEqual([('ny_2027_big', 3)], self.parse({'lootBox:400091': {'count': 3}}, 'reward', record_count=5)['lootboxesTokens'])
 
-    def test_used_key_delta_is_restored_only_for_net_mode(self):
+    def test_used_key_delta_is_restored_for_both_box_count_modes(self):
         tokens = {'lb_key:7': {'count': 0}, 'lb_key:8': {'count': 2}}
-        self.assertEqual([('key_7', 1), ('key_8', 2)], sorted(self.parse(tokens, key=7)['lootboxesTokens']))
-        self.assertEqual([('key_8', 2)], self.parse(tokens, 'reward', key=7)['lootboxesTokens'])
+        for mode in ('net', 'reward'):
+            self.assertEqual([('key_7', 1), ('key_8', 2)], sorted(self.parse(tokens, mode, key=7)['lootboxesTokens']))
 
     def test_consumed_tokens_do_not_become_rewards(self):
         for mode in ('net', 'reward'):
@@ -363,7 +203,7 @@ class TokenCountsTest(unittest.TestCase):
         self.assertEqual([], parsed['addedVehicles'])
         self.assertEqual([('test:vehicle', 'normal', 100)], parsed['compensatedVehicles'])
 
-    def test_event_preserves_raw_bonus_and_records_count_semantics(self):
+    def test_event_preserves_raw_bonus_and_existing_wire_contract(self):
         events = []
         original = logger_module.eventLogger.emit_event
         logger_module.eventLogger.emit_event = events.append
@@ -374,7 +214,9 @@ class TokenCountsTest(unittest.TestCase):
             logger_module.eventLogger.emit_event = original
         self.assertEqual(1, len(events))
         event = events[0]
-        self.assertEqual('reward', event.tokenCountMode)
+        expected = logger_module.OnLootboxOpen('ny_2027_big', 'ny_2027_big', True, 1, 'fixture', 0)
+        expected.setup('', {}, True)
+        self.assertEqual(set(expected.get_dict()), set(event.get_dict()))
         self.assertEqual([('ny_2027_big', 8)], event.parsed['lootboxesTokens'])
         self.assertEqual(bonus, json.loads(event.raw))
         self.assertEqual(1, event.recordBoxCount)
@@ -389,7 +231,6 @@ class TokenCountsTest(unittest.TestCase):
         finally:
             logger_module.eventLogger.emit_event = original
         self.assertEqual(1, len(events))
-        self.assertEqual('net', events[0].tokenCountMode)
         self.assertEqual([], events[0].parsed['lootboxesTokens'])
         self.assertEqual(5, events[0].recordBoxCount)
         self.assertEqual(2, events[0].rerollCount)

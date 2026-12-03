@@ -74,5 +74,5 @@ git clone https://github.com/SoprachevAK/BigWorldPlaceholder.git
 python2 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-Контракт новых полей, границы проверок и порядок совместного развёртывания:
-[docs/lootbox-context.md](docs/lootbox-context.md).
+Исправление количества вернувшихся коробок и границы проверок:
+[docs/lootbox-token-counts.md](docs/lootbox-token-counts.md).
