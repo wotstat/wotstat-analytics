@@ -28,7 +28,7 @@ from ...common.exceptionSending import with_exception_sending
 from ..events import OnLootboxOpen
 from ..eventLogger import eventLogger
 from ..utils import prepare_for_json, setup_hangar_event
-from ...common.crossGameUtils import lootboxKeyPrefix, getLootboxKeyNameByID, getLootboxKeyNameByTokenID
+from ...common.crossGameUtils import lootboxKeyPrefix, getLootboxKeyNameByID, getLootboxKeyNameByTokenID, gamePublisher, PUBLISHER
 
 
 NY_TOYS_TOKEN_PATTERN = re.compile(r'^ny([0-9]+)Toys$')
@@ -400,7 +400,7 @@ class OnLootboxLogger:
       count = tokenData.get('count', 0)
 
       if tokenID.startswith(LOOTBOX_TOKEN_PREFIX):
-        if str(lootboxId) == tokenID.split(':')[1]:
+        if str(lootboxId) == tokenID.split(':')[1] and gamePublisher() != PUBLISHER.LESTA:
           count += recordBoxCount
 
         if count > 0:
